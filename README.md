@@ -27,7 +27,7 @@ hud_nobar
 hud_nobudget
 // Hide Device column
 
-hud_top_right,
+hud_top_right
 // HUD position
 
 hud_bottom_left
@@ -36,13 +36,13 @@ hud_bottom_left
 hud_bottom_right
 // HUD position
 
-hud_scale=,
+hud_scale=
 // HUD scale 0.5 to 2.5 allowed
 
-hud_opacity=,
+hud_opacity=
 // HUD opacity 0.1 to 1 allowed
 
-hud_refresh=).
+hud_refresh=
 // HUD refresh rate 1-10 sec allowed
 
 
