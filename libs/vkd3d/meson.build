@@ -76,6 +76,7 @@ vkd3d_src = [
   'device_vkd3d_ext.c',
   'heap.c',
   'memory.c',
+  'vkd3d_hud.c',
   'meta.c',
   'meta_commands.c',
   'resource.c',

@@ -20,6 +20,7 @@
 
 #include "vkd3d_private.h"
 #include "vkd3d_descriptor_debug.h"
+#include "vkd3d_hud.h"
 
 static bool vkd3d_memory_transfer_queue_wait_semaphore(struct vkd3d_memory_transfer_queue *queue,
         uint64_t wait_value, uint64_t timeout);
@@ -909,6 +910,9 @@ void vkd3d_free_device_memory(struct d3d12_device *device, const struct vkd3d_de
         return;
     }
 
+    uint32_t heap_idx = device->memory_properties.memoryTypes[allocation->vk_memory_type].heapIndex;
+    vkd3d_hud_track_free(&device->hud, heap_idx, allocation->size);
+
     VK_CALL(vkFreeMemory(device->vk_device, allocation->vk_memory, NULL));
     rebar_budget = !!(device->memory_info.rebar_budget_mask & (1u << allocation->vk_memory_type));
 
@@ -1091,6 +1095,13 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
         vkd3d_address_binding_tracker_mark_user_thread();
 
         vr = VK_CALL(vkAllocateMemory(device->vk_device, &allocate_info, NULL, &allocation->vk_memory));
+        
+        if (vr == VK_SUCCESS)
+        {
+        uint32_t heap_idx = device->memory_properties.memoryTypes[allocate_info.memoryTypeIndex].heapIndex;
+        vkd3d_hud_track_alloc(&device->hud, heap_idx, allocate_info.allocationSize);
+        }
+
         if (vr == VK_SUCCESS)
             break;
 
@@ -2078,8 +2089,13 @@ static HRESULT vkd3d_memory_allocator_try_suballocate_memory(struct vkd3d_memory
 void vkd3d_free_memory(struct d3d12_device *device, struct vkd3d_memory_allocator *allocator,
         const struct vkd3d_memory_allocation *allocation)
 {
+     uint32_t heap_idx;
+
     if (allocation->device_allocation.vk_memory == VK_NULL_HANDLE)
         return;
+
+    heap_idx = device->memory_properties.memoryTypes[allocation->device_allocation.vk_memory_type].heapIndex;
+    vkd3d_hud_track_subfree(&device->hud, heap_idx, allocation->resource.size);
 
     if (allocation->clear_semaphore_value)
         vkd3d_memory_transfer_queue_wait_allocation(&device->memory_transfers, allocation);
@@ -2267,6 +2283,12 @@ HRESULT vkd3d_allocate_memory(struct d3d12_device *device, struct vkd3d_memory_a
         hr = vkd3d_suballocate_memory(device, allocator, info, allocation);
     else
         hr = vkd3d_memory_allocation_init(allocation, device, allocator, info);
+
+    if (SUCCEEDED(hr))
+    {
+        uint32_t heap_idx = device->memory_properties.memoryTypes[allocation->device_allocation.vk_memory_type].heapIndex;
+        vkd3d_hud_track_suballoc(&device->hud, heap_idx, allocation->resource.size);
+    }
 
     if (FAILED(hr))
         return hr;

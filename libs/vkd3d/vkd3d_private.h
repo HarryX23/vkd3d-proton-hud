@@ -48,6 +48,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <stdbool.h>
+#include "vkd3d_hud.h"
 
 #define VK_CALL(f) (vk_procs->f)
 
@@ -5901,6 +5902,7 @@ struct d3d12_device
 
     struct vkd3d_vulkan_info vk_info;
     struct vkd3d_physical_device_info device_info;
+    struct vkd3d_hud hud;
 
     struct vkd3d_queue_family_info *queue_families[VKD3D_QUEUE_FAMILY_COUNT];
     uint32_t concurrent_queue_family_indices_buffer[VKD3D_QUEUE_FAMILY_COUNT];

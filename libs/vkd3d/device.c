@@ -4010,6 +4010,7 @@ static void d3d12_device_destroy(struct d3d12_device *device)
     vkd3d_private_store_destroy(&device->private_store);
 
     vkd3d_cleanup_format_info(device);
+    vkd3d_hud_cleanup(&device->hud);
     vkd3d_memory_info_cleanup(&device->memory_info, device);
     vkd3d_address_binding_tracker_cleanup(&device->address_binding_tracker, device);
     vkd3d_queue_timeline_trace_cleanup(&device->queue_timeline_trace);
@@ -10754,6 +10755,12 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
     if (FAILED(hr = vkd3d_memory_info_init(&device->memory_info, device)))
         goto out_cleanup_format_info;
 
+   if (vkd3d_hud_parse_config(&device->hud.opts, VKD3D_CONFIG_FLAG_IS_SET(HUD)))
+    {
+    if (FAILED(hr = vkd3d_hud_init(&device->hud, device)))
+        WARN("Failed to initialize VKD3D_CONFIG=HUD overlay (hr %#lx); continuing without HUD.\n", hr);
+    }
+
     if (FAILED(hr = vkd3d_global_descriptor_buffer_init(&device->global_descriptor_buffer, device)))
         goto out_cleanup_memory_info;
 
@@ -10867,6 +10874,7 @@ out_cleanup_bindless_state:
 out_cleanup_global_descriptor_buffer:
     vkd3d_global_descriptor_buffer_cleanup(&device->global_descriptor_buffer, device);
 out_cleanup_memory_info:
+    vkd3d_hud_cleanup(&device->hud);
     vkd3d_memory_info_cleanup(&device->memory_info, device);
 out_cleanup_format_info:
     vkd3d_cleanup_format_info(device);

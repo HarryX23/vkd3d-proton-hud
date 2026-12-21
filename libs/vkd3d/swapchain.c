@@ -23,6 +23,7 @@
 #endif
 #include "vkd3d_private.h"
 #include "vkd3d_timestamp_profiler.h"
+#include "vkd3d_hud.h"
 
 static inline bool vkd3d_swapchain_present_mode_parse(const char *string, VkPresentModeKHR *present_mode)
 {
@@ -2546,6 +2547,40 @@ static void dxgi_vk_swap_chain_record_render_pass(struct dxgi_vk_swap_chain *cha
     }
     else
     {
+        image_barrier[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        image_barrier[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    }
+
+    if (chain->queue->device->hud.enabled)
+    {
+        if (blit_command)
+        {
+            VkImageMemoryBarrier2 hud_barrier = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                .srcStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT,
+                .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                .oldLayout = image_barrier[0].newLayout,
+                .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .image = image_barrier[0].image,
+                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+            };
+            VkDependencyInfo hud_dep = {
+                .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                .imageMemoryBarrierCount = 1,
+                .pImageMemoryBarriers = &hud_barrier,
+            };
+            VK_CALL(vkCmdPipelineBarrier2(vk_cmd, &hud_dep));
+            image_barrier[0].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
+
+        vkd3d_hud_record(&chain->queue->device->hud, vk_cmd,
+                image_barrier[0].image,
+                chain->present.vk_backbuffer_image_views[swapchain_index],
+                chain->present.backbuffer_format,
+                (VkExtent2D){ chain->present.backbuffer_width, chain->present.backbuffer_height });
+
         image_barrier[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         image_barrier[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
     }
