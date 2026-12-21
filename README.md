@@ -1,11 +1,49 @@
 # vkd3d-proton-HUD
 
-vkd3d-proton-HUD is a fork of VKD3D-Proton, which implemented real-time HUD for tracking VRAM/HEAPS memory usage.
+vkd3d-proton-HUD is a fork of VKD3D-Proton, which implemented configurable real-time HUD for tracking FPS/VRAM/HEAPS memory usage.
 
 # Running Example 
 
 Example: Heavy Burden - DirectX 12 - Adreno 740 - Bannerlator 3.4.1
 <img width="2412" height="1080" alt="Screenshot_2026-12-21-20-37-55-32_a0b0d0b5d43383e387863816414c311f" src="https://github.com/user-attachments/assets/73114279-d73b-468f-b593-da03b9bd1fed" />
+
+# How to configure 
+
+!!! ALL VARIABLES bellow are case in-sensitive, eg you can use hud or HUD !!!
+
+Enable HUD with VKD3D_CONFIG=HUD
+
+Other variables for VKD3D_CONFIG= that deal with the HUD are -
+
+hud_gib
+//shows GB instead of MB
+
+hud_nofps
+// Hide FPS
+
+hud_nobar
+// Hide Memory Bar
+
+hud_nobudget
+// Hide Device column
+
+hud_top_right,
+// HUD position
+
+hud_bottom_left
+// HUD position
+
+hud_bottom_right
+// HUD position
+
+hud_scale=,
+// HUD scale 0.5 to 2.5 allowed
+
+hud_opacity=,
+// HUD opacity 0.1 to 1 allowed
+
+hud_refresh=).
+// HUD refresh rate 1-10 sec allowed
 
 
 ## Upstream
