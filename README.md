@@ -1,73 +1,12 @@
-# vkd3d-proton
+# vkd3d-proton-HUD
 
-vkd3d-proton is a fork of VKD3D, which aims to implement the full Direct3D 12 API on top of Vulkan.
-The project serves as the development effort for Direct3D 12 support in [Proton](https://github.com/ValveSoftware/Proton).
+vkd3d-proton is a fork of VKD3D, which implemented real-time HUD for tracking VRAM/HEAPS memory usage.
+
 
 ## Upstream
 
-The original project is available at [WineHQ](https://gitlab.winehq.org/wine/vkd3d).
+The original VKD3D-Proton project is available at (https://github.com/HansKristian-Work/vkd3d-proton)
 
-## Priorities
-
-Performance and game compatibility are important targets, at the expense of compatibility with older drivers and systems.
-Modern Vulkan extensions and features are aggressively made use of to improve game performance and compatibility.
-It is recommended to use the very latest drivers you can get your hands on for the best experience.
-Backwards compatibility with the vkd3d standalone API is not a goal of this project.
-
-## Drivers
-
-There are some hard requirements on drivers to be able to implement D3D12 in a reasonably performant way.
-
-- Vulkan 1.3
-- Descriptor indexing with at least 1000000 UpdateAfterBind descriptors for all types except UniformBuffer.
-  Essentially all features in `VkPhysicalDeviceDescriptorIndexingFeatures` must be supported.
-- Further, the following device features are required:
-  - `samplerMirrorClampToEdge`
-  - `shaderDrawParameters`
-- `VK_EXT_robustness2`
-- `VK_KHR_push_descriptor`
-
-Some notable extensions that **should** be supported for optimal or correct behavior.
-These extensions will likely become mandatory later.
-
-- `VK_EXT_image_view_min_lod`
-
-`VK_EXT_mutable_descriptor_type` (or the vendor `VALVE` alias) and `VK_EXT_descriptor_buffer` are also highly recommended, but not mandatory.
-
-### AMD (RADV)
-
-For AMD, RADV is the recommended driver and the one that sees most testing on AMD GPUs. Version 26.1+ is recommended.
-The absolute minimum requirement at the moment is Mesa 22.0,
-but may not work correctly in some cases due to ancient workarounds that have been removed over time.
-
-NOTE: For ancient Mesa versions, use the v2.6 release.
-
-### NVIDIA
-
-The [Vulkan beta drivers](https://developer.nvidia.com/vulkan-driver) generally contain the latest
-driver fixes that we identify while getting games to work.
-The latest drivers (stable, beta or Vulkan beta tracks) are always preferred,
-especially when descriptor heap is enabled.
-If you're having problems, always try the latest drivers.
-At minimum, 595 series drivers are recommended.
-
-### Intel
-
-Get the latest possible Mesa. There is no known cutoff.
-
-### QCOM (Turnip)
-
-Get the latest possible Mesa. There is no known cutoff.
-
-------
-
-## Cloning the repo
-
-To clone the repo you should run:
-```
-git clone --recursive https://github.com/HansKristian-Work/vkd3d-proton
-```
-in order to pull in all the submodules which are needed for building.
 
 ## Building vkd3d-proton
 
