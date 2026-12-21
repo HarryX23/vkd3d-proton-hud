@@ -11,6 +11,8 @@
 #include <time.h>
 
 #define VKD3D_HUD_MAX_VERTICES 16384u
+#define VKD3D_HUD_MIN_REFRESH_S 1.0f
+#define VKD3D_HUD_MAX_REFRESH_S 10.0f
 
 static const float HUD_COL_HEADER[4] = { 0.961f, 0.651f, 0.137f, 1.00f };
 static const float HUD_COL_VALUE[4]  = { 0.973f, 0.980f, 0.988f, 1.00f };
@@ -44,13 +46,12 @@ bool vkd3d_hud_parse_config(struct vkd3d_hud_options *opts, uint64_t config_flag
     char *copy, *tok, *save = NULL;
 
     memset(opts, 0, sizeof(*opts));
-    opts->items      = VKD3D_HUD_ITEM_FPS | VKD3D_HUD_ITEM_MEMORY |
-                       VKD3D_HUD_ITEM_BUDGET | VKD3D_HUD_ITEM_BAR;
+    opts->items      = VKD3D_HUD_ITEM_FPS | VKD3D_HUD_ITEM_MEMORY | VKD3D_HUD_ITEM_BUDGET | VKD3D_HUD_ITEM_BAR;
     opts->position   = VKD3D_HUD_POS_TOP_LEFT;
     opts->scale      = 1.0f;
     opts->opacity    = 0.72f;
     opts->use_gib    = false;
-    opts->refresh_ms = 500u;
+    opts->refresh_ms = 1000u;
 
     if (!env || !env[0])
         return enabled;
@@ -61,25 +62,66 @@ bool vkd3d_hud_parse_config(struct vkd3d_hud_options *opts, uint64_t config_flag
 
     for (tok = strtok_r(copy, ",", &save); tok; tok = strtok_r(NULL, ",", &save))
     {
+        /* Exact token toggles */
         if (!strcasecmp(tok, "hud"))
             enabled = true;
         else if (!strcasecmp(tok, "hud_gib"))
             opts->use_gib = true;
-        else if (!strcasecmp(tok, "hud_heaps"))
-            opts->items |= VKD3D_HUD_ITEM_HEAPS;
         else if (!strcasecmp(tok, "hud_nobar"))
             opts->items &= ~VKD3D_HUD_ITEM_BAR;
         else if (!strcasecmp(tok, "hud_nofps"))
             opts->items &= ~VKD3D_HUD_ITEM_FPS;
         else if (!strcasecmp(tok, "hud_nobudget"))
             opts->items &= ~VKD3D_HUD_ITEM_BUDGET;
+
+        /* Position toggles */
+        else if (!strcasecmp(tok, "hud_top_left"))
+            opts->position = VKD3D_HUD_POS_TOP_LEFT;
+        else if (!strcasecmp(tok, "hud_top_right"))
+            opts->position = VKD3D_HUD_POS_TOP_RIGHT;
+        else if (!strcasecmp(tok, "hud_bottom_left"))
+            opts->position = VKD3D_HUD_POS_BOTTOM_LEFT;
+        else if (!strcasecmp(tok, "hud_bottom_right"))
+            opts->position = VKD3D_HUD_POS_BOTTOM_RIGHT;
+
+        /* Key=value options */
         else if (!strncasecmp(tok, "hud_scale=", 10))
-            opts->scale = strtof(tok + 10, NULL);
+        {
+            char *endptr;
+            float s = strtof(tok + 10, &endptr);
+            if (endptr != tok + 10 && *endptr == '\0')
+                opts->scale = s;
+        }
+        else if (!strncasecmp(tok, "hud_opacity=", 12))
+        {
+            char *endptr;
+            float o = strtof(tok + 12, &endptr);
+            if (endptr != tok + 12 && *endptr == '\0')
+                opts->opacity = o;
+        }
+        else if (!strncasecmp(tok, "hud_refresh=", 12))
+        {
+            char *endptr;
+            float seconds = strtof(tok + 12, &endptr);
+            if (endptr != tok + 12 && *endptr == '\0')
+            {
+                if (!(seconds >= VKD3D_HUD_MIN_REFRESH_S))
+                    seconds = VKD3D_HUD_MIN_REFRESH_S;
+                if (seconds > VKD3D_HUD_MAX_REFRESH_S)
+                    seconds = VKD3D_HUD_MAX_REFRESH_S;
+                opts->refresh_ms = (uint32_t)(seconds * 1000.0f);
+            }
+        }
     }
 
     free(copy);
-    if (opts->scale < 0.5f) opts->scale = 0.5f;
+
+    if (!(opts->scale >= 0.5f)) opts->scale = 0.5f;
     if (opts->scale > 2.5f) opts->scale = 2.5f;
+
+    if (!(opts->opacity >= 0.1f)) opts->opacity = 0.1f;
+    if (opts->opacity > 1.0f) opts->opacity = 1.0f;
+
     return enabled && opts->items != 0;
 }
 
@@ -339,6 +381,9 @@ static void hud_sample_memory(struct vkd3d_hud *hud)
     struct vkd3d_hud_memory_snapshot *snap = &hud->snapshot;
     uint32_t i;
 
+    if (!vk_inst->vkGetPhysicalDeviceMemoryProperties2)
+        return;
+
     memset(snap, 0, sizeof(*snap));
     memset(&mem_props2, 0, sizeof(mem_props2));
     memset(&budget_props, 0, sizeof(budget_props));
@@ -476,7 +521,7 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
     const float *colors[6];
     uint32_t line_count = 0, vert_count = 0, i;
     uint64_t now_ns;
-    float s, pad, line_h, box_w = 0.0f, box_h, ox = 16.0f, oy = 16.0f;
+    float s, pad, margin, line_h, box_w = 0.0f, box_h, ox, oy;
     float bg[4];
     float push[2];
     VkViewport viewport;
@@ -489,13 +534,8 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
             extent.width == 0 || extent.height == 0)
         return;
 
-    ERR("HUD step 1: format=%d %ux%u\n", format, extent.width, extent.height);
     if (!hud_ensure_pipeline(hud, format))
-    {
-        ERR("HUD pipeline creation failed\n");
         return;
-    }
-    ERR("HUD step 2: pipeline ok\n");
 
     vk_procs = &hud->device->vk_procs;
     verts = (struct vkd3d_hud_vertex *)hud->vertex_mapped;
@@ -515,7 +555,6 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
     if (now_ns - hud->last_sample_ns >= (uint64_t)hud->opts.refresh_ms * 1000000ull)
     {
         hud_sample_memory(hud);
-        ERR("HUD step 3: memory ok\n");
         hud->last_sample_ns = now_ns;
     }
 
@@ -545,7 +584,9 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
 
     s = hud->opts.scale;
     pad = 10.0f * s;
+    margin = 16.0f * s;
     line_h = 18.0f * s;
+
     for (i = 0; i < line_count; ++i)
     {
         float w = (float)strlen(lines[i]) * 10.0f * s;
@@ -553,6 +594,29 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
     }
     box_w += pad * 2.0f;
     box_h = line_count * line_h + pad * 2.0f + ((hud->opts.items & VKD3D_HUD_ITEM_BAR) ? 10.0f * s : 0.0f);
+
+    switch (hud->opts.position)
+    {
+        case VKD3D_HUD_POS_TOP_RIGHT:
+            ox = (float)extent.width - box_w - margin;
+            oy = margin;
+            break;
+        case VKD3D_HUD_POS_BOTTOM_LEFT:
+            ox = margin;
+            oy = (float)extent.height - box_h - margin;
+            break;
+        case VKD3D_HUD_POS_BOTTOM_RIGHT:
+            ox = (float)extent.width - box_w - margin;
+            oy = (float)extent.height - box_h - margin;
+            break;
+        case VKD3D_HUD_POS_TOP_LEFT:
+        default:
+            ox = margin;
+            oy = margin;
+            break;
+    }
+    if (ox < 0.0f) ox = 0.0f;
+    if (oy < 0.0f) oy = 0.0f;
 
     bg[0] = 0.043f; bg[1] = 0.055f; bg[2] = 0.078f; bg[3] = hud->opts.opacity;
     vert_count = hud_push_rect(verts, vert_count, ox, oy, box_w, box_h, bg);
@@ -602,5 +666,4 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
     VK_CALL(vkCmdBindVertexBuffers(cmd, 0, 1, &hud->vertex_buffer, &zero));
     VK_CALL(vkCmdDraw(cmd, vert_count, 1, 0, 0));
     VK_CALL(vkCmdEndRendering(cmd));
-    ERR("HUD step 4: draw ok (%u verts)\n", vert_count);
 }
