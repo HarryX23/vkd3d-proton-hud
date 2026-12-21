@@ -4,6 +4,7 @@
 #include "hud_vert_spv.h"
 #include "hud_frag_spv.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,12 +14,15 @@
 #define VKD3D_HUD_MAX_VERTICES 16384u
 #define VKD3D_HUD_MIN_REFRESH_S 1.0f
 #define VKD3D_HUD_MAX_REFRESH_S 10.0f
+#define VKD3D_HUD_CHAR_ADV 9.5f
 
 static const float HUD_COL_HEADER[4] = { 0.961f, 0.651f, 0.137f, 1.00f };
 static const float HUD_COL_VALUE[4]  = { 0.973f, 0.980f, 0.988f, 1.00f };
 static const float HUD_COL_MUTED[4]  = { 0.796f, 0.835f, 0.882f, 1.00f };
 static const float HUD_COL_WARN[4]   = { 0.937f, 0.267f, 0.267f, 1.00f };
 static const float HUD_COL_BAR_BG[4] = { 1.000f, 1.000f, 1.000f, 0.16f };
+static const float HUD_COL_BORDER[4] = { 0.961f, 0.651f, 0.137f, 0.92f };
+static const float HUD_COL_GLOW[4]   = { 0.961f, 0.651f, 0.137f, 0.22f };
 
 static uint64_t hud_now_ns(void)
 {
@@ -62,7 +66,6 @@ bool vkd3d_hud_parse_config(struct vkd3d_hud_options *opts, uint64_t config_flag
 
     for (tok = strtok_r(copy, ",", &save); tok; tok = strtok_r(NULL, ",", &save))
     {
-        /* Exact token toggles */
         if (!strcasecmp(tok, "hud"))
             enabled = true;
         else if (!strcasecmp(tok, "hud_gib"))
@@ -73,8 +76,6 @@ bool vkd3d_hud_parse_config(struct vkd3d_hud_options *opts, uint64_t config_flag
             opts->items &= ~VKD3D_HUD_ITEM_FPS;
         else if (!strcasecmp(tok, "hud_nobudget"))
             opts->items &= ~VKD3D_HUD_ITEM_BUDGET;
-
-        /* Position toggles */
         else if (!strcasecmp(tok, "hud_top_left"))
             opts->position = VKD3D_HUD_POS_TOP_LEFT;
         else if (!strcasecmp(tok, "hud_top_right"))
@@ -83,8 +84,6 @@ bool vkd3d_hud_parse_config(struct vkd3d_hud_options *opts, uint64_t config_flag
             opts->position = VKD3D_HUD_POS_BOTTOM_LEFT;
         else if (!strcasecmp(tok, "hud_bottom_right"))
             opts->position = VKD3D_HUD_POS_BOTTOM_RIGHT;
-
-        /* Key=value options */
         else if (!strncasecmp(tok, "hud_scale=", 10))
         {
             char *endptr;
@@ -423,73 +422,326 @@ static void hud_sample_memory(struct vkd3d_hud *hud)
     }
 }
 
+static uint32_t hud_push_tri(struct vkd3d_hud_vertex *v, uint32_t n,
+        float x0, float y0, float x1, float y1, float x2, float y2, const float c[4])
+{
+    if (n + 3 > VKD3D_HUD_MAX_VERTICES)
+        return n;
+    v[n + 0] = (struct vkd3d_hud_vertex){ { x0, y0 }, { c[0], c[1], c[2], c[3] } };
+    v[n + 1] = (struct vkd3d_hud_vertex){ { x1, y1 }, { c[0], c[1], c[2], c[3] } };
+    v[n + 2] = (struct vkd3d_hud_vertex){ { x2, y2 }, { c[0], c[1], c[2], c[3] } };
+    return n + 3;
+}
+
 static uint32_t hud_push_rect(struct vkd3d_hud_vertex *v, uint32_t n,
         float x, float y, float w, float h, const float c[4])
 {
-    if (n + 6 > VKD3D_HUD_MAX_VERTICES)
-        return n;
-    v[n + 0] = (struct vkd3d_hud_vertex){ { x,     y     }, { c[0], c[1], c[2], c[3] } };
-    v[n + 1] = (struct vkd3d_hud_vertex){ { x + w, y     }, { c[0], c[1], c[2], c[3] } };
-    v[n + 2] = (struct vkd3d_hud_vertex){ { x + w, y + h }, { c[0], c[1], c[2], c[3] } };
-    v[n + 3] = (struct vkd3d_hud_vertex){ { x,     y     }, { c[0], c[1], c[2], c[3] } };
-    v[n + 4] = (struct vkd3d_hud_vertex){ { x + w, y + h }, { c[0], c[1], c[2], c[3] } };
-    v[n + 5] = (struct vkd3d_hud_vertex){ { x,     y + h }, { c[0], c[1], c[2], c[3] } };
-    return n + 6;
+    n = hud_push_tri(v, n, x,     y,     x + w, y,     x + w, y + h, c);
+    n = hud_push_tri(v, n, x,     y,     x + w, y + h, x,     y + h, c);
+    return n;
 }
 
-/* 14-segment style vector stroke renderer (zero bitmap font data needed). */
+static uint32_t hud_push_seg(struct vkd3d_hud_vertex *v, uint32_t n,
+        float x0, float y0, float x1, float y1, float thick, const float c[4])
+{
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = sqrtf(dx * dx + dy * dy);
+    float ux, uy, nx, ny, h, e;
+
+    if (len < 0.001f || n + 6 > VKD3D_HUD_MAX_VERTICES)
+        return n;
+
+    h = thick * 0.5f;
+    e = h * 0.65f;
+    ux = dx / len;
+    uy = dy / len;
+    nx = -uy * h;
+    ny = ux * h;
+
+    x0 -= ux * e;
+    y0 -= uy * e;
+    x1 += ux * e;
+    y1 += uy * e;
+
+    n = hud_push_tri(v, n, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, c);
+    n = hud_push_tri(v, n, x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c);
+    return n;
+}
+
+static uint32_t hud_push_chamfer_fill(struct vkd3d_hud_vertex *v, uint32_t n,
+        float x, float y, float w, float h, float cut, const float c[4])
+{
+    float cx = x + w * 0.5f, cy = y + h * 0.5f;
+    float px[8], py[8];
+    int i;
+
+    px[0] = x + cut;     py[0] = y;
+    px[1] = x + w - cut; py[1] = y;
+    px[2] = x + w;       py[2] = y + cut;
+    px[3] = x + w;       py[3] = y + h - cut;
+    px[4] = x + w - cut; py[4] = y + h;
+    px[5] = x + cut;     py[5] = y + h;
+    px[6] = x;           py[6] = y + h - cut;
+    px[7] = x;           py[7] = y + cut;
+
+    for (i = 0; i < 8; ++i)
+    {
+        int j = (i + 1) & 7;
+        n = hud_push_tri(v, n, cx, cy, px[i], py[i], px[j], py[j], c);
+    }
+    return n;
+}
+
+static uint32_t hud_push_chamfer_border(struct vkd3d_hud_vertex *v, uint32_t n,
+        float x, float y, float w, float h, float cut, float thick, const float c[4])
+{
+    float px[8], py[8];
+    int i;
+
+    px[0] = x + cut;     py[0] = y;
+    px[1] = x + w - cut; py[1] = y;
+    px[2] = x + w;       py[2] = y + cut;
+    px[3] = x + w;       py[3] = y + h - cut;
+    px[4] = x + w - cut; py[4] = y + h;
+    px[5] = x + cut;     py[5] = y + h;
+    px[6] = x;           py[6] = y + h - cut;
+    px[7] = x;           py[7] = y + cut;
+
+    for (i = 0; i < 8; ++i)
+    {
+        int j = (i + 1) & 7;
+        n = hud_push_seg(v, n, px[i], py[i], px[j], py[j], thick, c);
+    }
+    return n;
+}
+
+/* Crisp vector stroke renderer with true diagonals (zero bitmap font data). */
 static uint32_t hud_push_char(struct vkd3d_hud_vertex *v, uint32_t n,
         float x, float y, float s, const float c[4], char ch)
 {
-    /* Bits: 0=top, 1=mid, 2=bot, 3=tl, 4=tr, 5=bl, 6=br, 7=vmid, 8=dot, 9=slash */
-    unsigned int m = 0;
-    float w = 7.0f * s, h = 12.0f * s, t = 1.6f * s, hm = h * 0.5f;
+    float w = 6.8f * s, h = 11.6f * s, t = 1.45f * s;
+    float x0 = x, x1 = x + w, xm = x + w * 0.5f;
+    float y0 = y, y1 = y + h, ym = y + h * 0.5f;
 
     switch (ch)
     {
-        case '0': case 'O': case 'o': m = 0x7d; break;
-        case '1': m = 0x50; break;
-        case '2': m = 0x37; break;
-        case '3': m = 0x57; break;
-        case '4': m = 0x5a; break;
-        case '5': case 'S': case 's': m = 0x4f; break;
-        case '6': m = 0x6f; break;
-        case '7': m = 0x51; break;
-        case '8': m = 0x7f; break;
-        case '9': m = 0x5f; break;
-        case 'A': case 'a': m = 0x7b; break;
-        case 'B': case 'b': m = 0x6e; break;
-        case 'C': case 'c': m = 0x2d; break;
-        case 'D': case 'd': m = 0x76; break;
-        case 'E': case 'e': m = 0x2f; break;
-        case 'F': case 'f': m = 0x2b; break;
-        case 'G': case 'g': m = 0x6d; break;
-        case 'H': case 'h': m = 0x7a; break;
-        case 'I': case 'i': m = 0x85; break;
-        case 'L': case 'l': m = 0x2c; break;
-        case 'M': case 'm': m = 0xf9; break;
-        case 'P': case 'p': m = 0x3b; break;
-        case 'R': case 'r': m = 0x3b; break;
-        case 'T': case 't': m = 0x81; break;
-        case 'U': case 'u': m = 0x7c; break;
-        case 'V': case 'v': m = 0x7c; break;
-        case '-': m = 0x02; break;
-        case '.': m = 0x100; break;
-        case ':': m = 0x102; break;
-        case '/': m = 0x200; break;
-        default: return n;
+        case '0':
+        case 'O': case 'o':
+            n = hud_push_seg(v, n, x0 + w * 0.2f, y0, x1 - w * 0.2f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.2f, y0, x1, y0 + h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.18f, x1, y1 - h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.18f, x1 - w * 0.2f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.2f, y1, x0 + w * 0.2f, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.2f, y1, x0, y1 - h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x0, y1 - h * 0.18f, x0, y0 + h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.18f, x0 + w * 0.2f, y0, t, c);
+            break;
+        case '1':
+            n = hud_push_seg(v, n, x0 + w * 0.2f, y0 + h * 0.2f, xm, y0, t, c);
+            n = hud_push_seg(v, n, xm, y0, xm, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.2f, y1, x1 - w * 0.2f, y1, t, c);
+            break;
+        case '2':
+            n = hud_push_seg(v, n, x0 + w * 0.08f, y0 + h * 0.2f, x0 + w * 0.28f, y0, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.28f, y0, x1 - w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y0, x1, y0 + h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.18f, x1, y0 + h * 0.36f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.36f, x0, y1, t, c);
+            n = hud_push_seg(v, n, x0, y1, x1, y1, t, c);
+            break;
+        case '3':
+            n = hud_push_seg(v, n, x0 + w * 0.08f, y0, x1 - w * 0.2f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.2f, y0, x1, y0 + h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.18f, x1, y0 + h * 0.34f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.34f, x1 - w * 0.22f, ym, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.3f, ym, x1 - w * 0.22f, ym, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, ym, x1, ym + h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x1, ym + h * 0.16f, x1, y1 - h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.18f, x1 - w * 0.2f, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.08f, y1, x1 - w * 0.2f, y1, t, c);
+            break;
+        case '4':
+            n = hud_push_seg(v, n, x0 + w * 0.72f, y1, x0 + w * 0.72f, y0, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.72f, y0, x0, y0 + h * 0.66f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.66f, x1, y0 + h * 0.66f, t, c);
+            break;
+        case '5':
+        case 'S': case 's':
+            n = hud_push_seg(v, n, x1 - w * 0.08f, y0, x0 + w * 0.12f, y0, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.12f, y0, x0, y0 + h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.16f, x0, y0 + h * 0.42f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.42f, x1 - w * 0.22f, ym, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, ym, x1, ym + h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x1, ym + h * 0.16f, x1, y1 - h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.18f, x1 - w * 0.22f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y1, x0 + w * 0.08f, y1, t, c);
+            break;
+        case '6':
+            n = hud_push_seg(v, n, x1 - w * 0.15f, y0, x0 + w * 0.28f, y0, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.28f, y0, x0, y0 + h * 0.24f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.24f, x0, y1 - h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x0, y1 - h * 0.18f, x0 + w * 0.22f, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.22f, y1, x1 - w * 0.22f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y1, x1, y1 - h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.18f, x1, ym + h * 0.1f, t, c);
+            n = hud_push_seg(v, n, x1, ym + h * 0.1f, x1 - w * 0.22f, ym - h * 0.04f, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, ym - h * 0.04f, x0, ym - h * 0.04f, t, c);
+            break;
+        case '7':
+            n = hud_push_seg(v, n, x0, y0, x1, y0, t, c);
+            n = hud_push_seg(v, n, x1, y0, x0 + w * 0.34f, y1, t, c);
+            break;
+        case '8':
+            n = hud_push_seg(v, n, x0 + w * 0.2f, y0, x1 - w * 0.2f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.2f, y0, x1, y0 + h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.16f, x1, ym - h * 0.1f, t, c);
+            n = hud_push_seg(v, n, x1, ym - h * 0.1f, x0 + w * 0.2f, ym, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.2f, y0, x0, y0 + h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.16f, x0, ym - h * 0.1f, t, c);
+            n = hud_push_seg(v, n, x0, ym - h * 0.1f, x1 - w * 0.2f, ym, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.2f, ym, x0, ym + h * 0.14f, t, c);
+            n = hud_push_seg(v, n, x0, ym + h * 0.14f, x0, y1 - h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x0, y1 - h * 0.16f, x0 + w * 0.2f, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.2f, y1, x1 - w * 0.2f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.2f, y1, x1, y1 - h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.16f, x1, ym + h * 0.14f, t, c);
+            n = hud_push_seg(v, n, x1, ym + h * 0.14f, x1 - w * 0.2f, ym, t, c);
+            break;
+        case '9':
+            n = hud_push_seg(v, n, x0 + w * 0.15f, y1, x1 - w * 0.28f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.28f, y1, x1, y1 - h * 0.24f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.24f, x1, y0 + h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.18f, x1 - w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y0, x0 + w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.22f, y0, x0, y0 + h * 0.18f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.18f, x0, ym - h * 0.1f, t, c);
+            n = hud_push_seg(v, n, x0, ym - h * 0.1f, x0 + w * 0.22f, ym + h * 0.04f, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.22f, ym + h * 0.04f, x1, ym + h * 0.04f, t, c);
+            break;
+        case 'A': case 'a':
+            n = hud_push_seg(v, n, x0, y1, xm, y0, t, c);
+            n = hud_push_seg(v, n, xm, y0, x1, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.2f, y0 + h * 0.64f, x1 - w * 0.2f, y0 + h * 0.64f, t, c);
+            break;
+        case 'B': case 'b':
+            n = hud_push_seg(v, n, x0, y0, x0, y1, t, c);
+            n = hud_push_seg(v, n, x0, y0, x1 - w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y0, x1 - w * 0.06f, y0 + h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.06f, y0 + h * 0.16f, x1 - w * 0.06f, ym - h * 0.12f, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.06f, ym - h * 0.12f, x1 - w * 0.22f, ym, t, c);
+            n = hud_push_seg(v, n, x0, ym, x1 - w * 0.2f, ym, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.2f, ym, x1, ym + h * 0.14f, t, c);
+            n = hud_push_seg(v, n, x1, ym + h * 0.14f, x1, y1 - h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.16f, x1 - w * 0.2f, y1, t, c);
+            n = hud_push_seg(v, n, x0, y1, x1 - w * 0.2f, y1, t, c);
+            break;
+        case 'C': case 'c':
+            n = hud_push_seg(v, n, x1, y0 + h * 0.18f, x1 - w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y0, x0 + w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.22f, y0, x0, y0 + h * 0.2f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.2f, x0, y1 - h * 0.2f, t, c);
+            n = hud_push_seg(v, n, x0, y1 - h * 0.2f, x0 + w * 0.22f, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.22f, y1, x1 - w * 0.22f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y1, x1, y1 - h * 0.18f, t, c);
+            break;
+        case 'D': case 'd':
+            n = hud_push_seg(v, n, x0, y0, x0, y1, t, c);
+            n = hud_push_seg(v, n, x0, y0, x1 - w * 0.32f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.32f, y0, x1, y0 + h * 0.24f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.24f, x1, y1 - h * 0.24f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.24f, x1 - w * 0.32f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.32f, y1, x0, y1, t, c);
+            break;
+        case 'E': case 'e':
+            n = hud_push_seg(v, n, x0, y0, x0, y1, t, c);
+            n = hud_push_seg(v, n, x0, y0, x1 - w * 0.08f, y0, t, c);
+            n = hud_push_seg(v, n, x0, ym, x1 - w * 0.24f, ym, t, c);
+            n = hud_push_seg(v, n, x0, y1, x1 - w * 0.08f, y1, t, c);
+            break;
+        case 'F': case 'f':
+            n = hud_push_seg(v, n, x0, y0, x0, y1, t, c);
+            n = hud_push_seg(v, n, x0, y0, x1 - w * 0.08f, y0, t, c);
+            n = hud_push_seg(v, n, x0, ym, x1 - w * 0.26f, ym, t, c);
+            break;
+        case 'G': case 'g':
+            n = hud_push_seg(v, n, x1 - w * 0.05f, y0 + h * 0.18f, x1 - w * 0.25f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.25f, y0, x0 + w * 0.24f, y0, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.24f, y0, x0, y0 + h * 0.2f, t, c);
+            n = hud_push_seg(v, n, x0, y0 + h * 0.2f, x0, y1 - h * 0.2f, t, c);
+            n = hud_push_seg(v, n, x0, y1 - h * 0.2f, x0 + w * 0.24f, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.24f, y1, x1 - w * 0.22f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y1, x1, y1 - h * 0.2f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.2f, x1, ym + h * 0.04f, t, c);
+            n = hud_push_seg(v, n, x1, ym + h * 0.04f, xm + w * 0.02f, ym + h * 0.04f, t, c);
+            break;
+        case 'H': case 'h':
+            n = hud_push_seg(v, n, x0, y0, x0, y1, t, c);
+            n = hud_push_seg(v, n, x1, y0, x1, y1, t, c);
+            n = hud_push_seg(v, n, x0, ym, x1, ym, t, c);
+            break;
+        case 'I': case 'i':
+            n = hud_push_seg(v, n, x0 + w * 0.22f, y0, x1 - w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, xm, y0, xm, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.22f, y1, x1 - w * 0.22f, y1, t, c);
+            break;
+        case 'L': case 'l':
+            n = hud_push_seg(v, n, x0, y0, x0, y1, t, c);
+            n = hud_push_seg(v, n, x0, y1, x1 - w * 0.08f, y1, t, c);
+            break;
+        case 'M': case 'm':
+            n = hud_push_seg(v, n, x0, y1, x0, y0, t, c);
+            n = hud_push_seg(v, n, x0, y0, xm, y0 + h * 0.56f, t, c);
+            n = hud_push_seg(v, n, xm, y0 + h * 0.56f, x1, y0, t, c);
+            n = hud_push_seg(v, n, x1, y0, x1, y1, t, c);
+            break;
+        case 'P': case 'p':
+            n = hud_push_seg(v, n, x0, y0, x0, y1, t, c);
+            n = hud_push_seg(v, n, x0, y0, x1 - w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y0, x1, y0 + h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.16f, x1, ym - h * 0.12f, t, c);
+            n = hud_push_seg(v, n, x1, ym - h * 0.12f, x1 - w * 0.22f, ym + h * 0.02f, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, ym + h * 0.02f, x0, ym + h * 0.02f, t, c);
+            break;
+        case 'R': case 'r':
+            n = hud_push_seg(v, n, x0, y0, x0, y1, t, c);
+            n = hud_push_seg(v, n, x0, y0, x1 - w * 0.22f, y0, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y0, x1, y0 + h * 0.16f, t, c);
+            n = hud_push_seg(v, n, x1, y0 + h * 0.16f, x1, ym - h * 0.12f, t, c);
+            n = hud_push_seg(v, n, x1, ym - h * 0.12f, x1 - w * 0.22f, ym + h * 0.02f, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, ym + h * 0.02f, x0, ym + h * 0.02f, t, c);
+            n = hud_push_seg(v, n, xm - w * 0.04f, ym + h * 0.02f, x1, y1, t, c);
+            break;
+        case 'T': case 't':
+            n = hud_push_seg(v, n, x0, y0, x1, y0, t, c);
+            n = hud_push_seg(v, n, xm, y0, xm, y1, t, c);
+            break;
+        case 'U': case 'u':
+            n = hud_push_seg(v, n, x0, y0, x0, y1 - h * 0.2f, t, c);
+            n = hud_push_seg(v, n, x0, y1 - h * 0.2f, x0 + w * 0.22f, y1, t, c);
+            n = hud_push_seg(v, n, x0 + w * 0.22f, y1, x1 - w * 0.22f, y1, t, c);
+            n = hud_push_seg(v, n, x1 - w * 0.22f, y1, x1, y1 - h * 0.2f, t, c);
+            n = hud_push_seg(v, n, x1, y1 - h * 0.2f, x1, y0, t, c);
+            break;
+        case 'V': case 'v':
+            n = hud_push_seg(v, n, x0, y0, xm, y1, t, c);
+            n = hud_push_seg(v, n, x1, y0, xm, y1, t, c);
+            break;
+        case '-':
+            n = hud_push_seg(v, n, x0 + w * 0.14f, ym, x1 - w * 0.14f, ym, t, c);
+            break;
+        case '.':
+            n = hud_push_rect(v, n, xm - t * 0.65f, y1 - t * 1.15f, t * 1.3f, t * 1.3f, c);
+            break;
+        case ':':
+            n = hud_push_rect(v, n, xm - t * 0.65f, y0 + h * 0.24f, t * 1.3f, t * 1.3f, c);
+            n = hud_push_rect(v, n, xm - t * 0.65f, y0 + h * 0.66f, t * 1.3f, t * 1.3f, c);
+            break;
+        case '/':
+            n = hud_push_seg(v, n, x0 + w * 0.14f, y1, x1 - w * 0.14f, y0, t, c);
+            break;
+        default:
+            break;
     }
-
-    if (m & 0x01) n = hud_push_rect(v, n, x, y, w, t, c);
-    if (m & 0x02) n = hud_push_rect(v, n, x, y + hm - t * 0.5f, w, t, c);
-    if (m & 0x04) n = hud_push_rect(v, n, x, y + h - t, w, t, c);
-    if (m & 0x08) n = hud_push_rect(v, n, x, y, t, hm, c);
-    if (m & 0x10) n = hud_push_rect(v, n, x + w - t, y, t, hm, c);
-    if (m & 0x20) n = hud_push_rect(v, n, x, y + hm, t, hm, c);
-    if (m & 0x40) n = hud_push_rect(v, n, x + w - t, y + hm, t, hm, c);
-    if (m & 0x80) n = hud_push_rect(v, n, x + w * 0.5f - t * 0.5f, y, t, h, c);
-    if (m & 0x100) n = hud_push_rect(v, n, x + w * 0.4f, y + h - t * 1.4f, t * 1.2f, t * 1.2f, c);
-    if (m & 0x200) n = hud_push_rect(v, n, x + w * 0.45f, y, t, h, c);
     return n;
 }
 
@@ -499,7 +751,7 @@ static uint32_t hud_push_text(struct vkd3d_hud_vertex *v, uint32_t n,
     while (*text)
     {
         n = hud_push_char(v, n, x, y, s, c, *text++);
-        x += 10.0f * s;
+        x += VKD3D_HUD_CHAR_ADV * s;
     }
     return n;
 }
@@ -521,7 +773,7 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
     const float *colors[6];
     uint32_t line_count = 0, vert_count = 0, i;
     uint64_t now_ns;
-    float s, pad, margin, line_h, box_w = 0.0f, box_h, ox, oy;
+    float s, pad_x, pad_y, margin, cut, line_h, box_w = 0.0f, box_h, ox, oy;
     float bg[4];
     float push[2];
     VkViewport viewport;
@@ -541,14 +793,16 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
     verts = (struct vkd3d_hud_vertex *)hud->vertex_mapped;
 
     now_ns = hud_now_ns();
-    if (hud->last_frame_ns)
+    if (!hud->fps_window_ns)
+        hud->fps_window_ns = now_ns;
+    hud->fps_frames++;
+    if (now_ns - hud->fps_window_ns >= 1000000000ull)
     {
-        float dt_ms = (float)(now_ns - hud->last_frame_ns) / 1000000.0f;
-        if (dt_ms > 0.0f && dt_ms < 2000.0f)
-        {
-            hud->frametime_ms = hud->frametime_ms * 0.9f + dt_ms * 0.1f;
-            hud->smoothed_fps = hud->frametime_ms > 0.0f ? 1000.0f / hud->frametime_ms : 0.0f;
-        }
+        double elapsed_s = (double)(now_ns - hud->fps_window_ns) / 1000000000.0;
+        hud->smoothed_fps = (float)((double)hud->fps_frames / elapsed_s);
+        hud->frametime_ms = hud->fps_frames > 0 ? (float)(elapsed_s * 1000.0 / hud->fps_frames) : 0.0f;
+        hud->fps_frames = 0;
+        hud->fps_window_ns = now_ns;
     }
     hud->last_frame_ns = now_ns;
 
@@ -578,22 +832,27 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
         char u[24], b[24];
         hud_fmt(u, sizeof(u), hud->snapshot.driver_usage_bytes, hud->opts.use_gib);
         hud_fmt(b, sizeof(b), hud->snapshot.driver_budget_bytes, hud->opts.use_gib);
-        snprintf(lines[line_count], sizeof(lines[0]), "BUD: %s / %s", u, b);
+        snprintf(lines[line_count], sizeof(lines[0]), "DEV: %s / %s", u, b);
         colors[line_count++] = HUD_COL_MUTED;
     }
 
     s = hud->opts.scale;
-    pad = 10.0f * s;
     margin = 16.0f * s;
     line_h = 18.0f * s;
+    pad_y = 12.0f * s;
+    box_h = line_count * line_h + pad_y * 2.0f + ((hud->opts.items & VKD3D_HUD_ITEM_BAR) ? 10.0f * s : 0.0f);
+
+    cut = box_h * 0.24f;
+    if (cut < 10.0f * s) cut = 10.0f * s;
+    if (cut > 22.0f * s) cut = 22.0f * s;
+    pad_x = 12.0f * s + cut * 0.72f;
 
     for (i = 0; i < line_count; ++i)
     {
-        float w = (float)strlen(lines[i]) * 10.0f * s;
+        float w = (float)strlen(lines[i]) * VKD3D_HUD_CHAR_ADV * s;
         if (w > box_w) box_w = w;
     }
-    box_w += pad * 2.0f;
-    box_h = line_count * line_h + pad * 2.0f + ((hud->opts.items & VKD3D_HUD_ITEM_BAR) ? 10.0f * s : 0.0f);
+    box_w += pad_x * 2.0f;
 
     switch (hud->opts.position)
     {
@@ -618,16 +877,29 @@ void vkd3d_hud_record(struct vkd3d_hud *hud, VkCommandBuffer cmd,
     if (ox < 0.0f) ox = 0.0f;
     if (oy < 0.0f) oy = 0.0f;
 
+    /* Prolonged chamfered hexagon panel with soft glow + accent tabs */
     bg[0] = 0.043f; bg[1] = 0.055f; bg[2] = 0.078f; bg[3] = hud->opts.opacity;
-    vert_count = hud_push_rect(verts, vert_count, ox, oy, box_w, box_h, bg);
+    vert_count = hud_push_chamfer_fill(verts, vert_count, ox, oy, box_w, box_h, cut, bg);
+    vert_count = hud_push_chamfer_border(verts, vert_count, ox, oy, box_w, box_h, cut, 4.2f * s, HUD_COL_GLOW);
+    vert_count = hud_push_chamfer_border(verts, vert_count, ox, oy, box_w, box_h, cut, 1.5f * s, HUD_COL_BORDER);
+
+    /* Decorative edge accent ticks (matches the green overlay style) */
+    vert_count = hud_push_rect(verts, vert_count, ox + box_w * 0.5f - 22.0f * s, oy - 1.5f * s, 14.0f * s, 3.0f * s, HUD_COL_HEADER);
+    vert_count = hud_push_rect(verts, vert_count, ox + box_w * 0.5f - 4.0f * s,  oy - 1.5f * s, 10.0f * s, 3.0f * s, HUD_COL_HEADER);
+    vert_count = hud_push_rect(verts, vert_count, ox + box_w * 0.5f + 10.0f * s, oy - 1.5f * s, 10.0f * s, 3.0f * s, HUD_COL_HEADER);
+    vert_count = hud_push_rect(verts, vert_count, ox + box_w * 0.5f - 22.0f * s, oy + box_h - 1.5f * s, 14.0f * s, 3.0f * s, HUD_COL_HEADER);
+    vert_count = hud_push_rect(verts, vert_count, ox + box_w * 0.5f - 4.0f * s,  oy + box_h - 1.5f * s, 10.0f * s, 3.0f * s, HUD_COL_HEADER);
+    vert_count = hud_push_rect(verts, vert_count, ox + box_w * 0.5f + 10.0f * s, oy + box_h - 1.5f * s, 10.0f * s, 3.0f * s, HUD_COL_HEADER);
+    vert_count = hud_push_rect(verts, vert_count, ox - 1.5f * s, oy + box_h * 0.5f - 10.0f * s, 3.0f * s, 20.0f * s, HUD_COL_HEADER);
+    vert_count = hud_push_rect(verts, vert_count, ox + box_w - 1.5f * s, oy + box_h * 0.5f - 10.0f * s, 3.0f * s, 20.0f * s, HUD_COL_HEADER);
 
     for (i = 0; i < line_count; ++i)
-        vert_count = hud_push_text(verts, vert_count, ox + pad, oy + pad + i * line_h, s, colors[i], lines[i]);
+        vert_count = hud_push_text(verts, vert_count, ox + pad_x, oy + pad_y + i * line_h, s, colors[i], lines[i]);
 
     if ((hud->opts.items & VKD3D_HUD_ITEM_BAR) && hud->snapshot.driver_budget_bytes > 0)
     {
-        float bx = ox + pad, by = oy + pad + line_count * line_h + 2.0f * s;
-        float bw = box_w - pad * 2.0f, bh = 5.0f * s;
+        float bx = ox + pad_x, by = oy + pad_y + line_count * line_h + 2.0f * s;
+        float bw = box_w - pad_x * 2.0f, bh = 5.0f * s;
         float ar = (float)hud->snapshot.device_allocated_bytes / (float)hud->snapshot.driver_budget_bytes;
         float ur = (float)hud->snapshot.device_used_bytes / (float)hud->snapshot.driver_budget_bytes;
         float alloc_col[4] = { 0.961f, 0.651f, 0.137f, 0.35f };

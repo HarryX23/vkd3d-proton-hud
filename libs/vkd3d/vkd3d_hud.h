@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * Real-time DXVK-style VRAM HUD overlay for vkd3d-proton.
+ * Real-time VRAMMemory HUD overlay for vkd3d-proton.
  * Enable via: VKD3D_CONFIG="HUD"
  */
 
@@ -79,6 +79,8 @@ struct vkd3d_hud
     /* Throttled snapshot so vkGetPhysicalDeviceMemoryProperties2 is low cost */
     uint64_t last_sample_ns;
     uint64_t last_frame_ns;
+    uint64_t fps_window_ns;
+    uint32_t fps_frames;
     float smoothed_fps;
     float frametime_ms;
     struct vkd3d_hud_memory_snapshot snapshot;
