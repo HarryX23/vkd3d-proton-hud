@@ -1,6 +1,11 @@
 # vkd3d-proton-HUD
 
-vkd3d-proton is a fork of VKD3D, which implemented real-time HUD for tracking VRAM/HEAPS memory usage.
+vkd3d-proton-HUD is a fork of VKD3D-Proton, which implemented real-time HUD for tracking VRAM/HEAPS memory usage.
+
+# Running Example 
+
+Example: Heavy Burden - DirectX 12 - Adreno 740 - Bannerlator 3.4.1
+<img width="2412" height="1080" alt="Screenshot_2026-12-21-20-37-55-32_a0b0d0b5d43383e387863816414c311f" src="https://github.com/user-attachments/assets/73114279-d73b-468f-b593-da03b9bd1fed" />
 
 
 ## Upstream
